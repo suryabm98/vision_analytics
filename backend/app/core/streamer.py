@@ -1,193 +1,101 @@
-﻿import os
-import time
-import cv2
+﻿import cv2
 import numpy as np
-from typing import Optional
-from colorama import Fore
 
-# Force TCP transport for RTSP to prevent HEVC/H.264 packet loss
-os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+def letterbox_resize(frame, target_w=1280, target_h=960):
+    """Preserves aspect ratio and prevents facial geometry distortion."""
+    h, w = frame.shape[:2]
+    scale = min(target_w / w, target_h / h)
+    new_w, new_h = int(w * scale), int(h * scale)
+    resized = cv2.resize(frame, (new_w, new_h))
 
-from app.core.tracker import LightweightFaceTracker, letterbox_resize
-from app.core.face_engine import face_engine
-from app.core.stranger import stranger_tracker
-from app.core.camera_alert import camera_alert_manager
-from app.core.attendance_service import process_attendance_and_learning_async
-from app.database.tenant_manager import get_tenant_session
-from app.model.models import Camera
+    canvas = np.zeros((target_h, target_w, 3), dtype=frame.dtype)
+    x_off = (target_w - new_w) // 2
+    y_off = (target_h - new_h) // 2
+    canvas[y_off:y_off + new_h, x_off:x_off + new_w] = resized
+    return canvas
 
-def generate_video_stream(
-    tenant_id: str, 
-    camera_id: Optional[str] = None,
-    current_port: Optional[str] = None,
-    current_host: Optional[str] = None
-):
-    """
-    Connects to tenant's DB, filters camera by port/instance_url (like Django),
-    performs face recognition using tenant's face embeddings, and yields MJPEG chunks.
-    """
-    # 1. Fetch Camera Stream URL from Tenant's Database
-    db = get_tenant_session(tenant_id)
-    stream_url = None
-    camera_name = "CCTV"
-    cam = None
-    try:
-        if camera_id:
-            cam = db.query(Camera).filter(
-                (Camera.id == camera_id) | 
-                (Camera.asset_no == camera_id) | 
-                (Camera.unique_id == int(camera_id) if camera_id.isdigit() else False)
-            ).first()
-        else:
-            query = db.query(Camera).filter(Camera.status == True)
-            
-            # Port-based filter (matching Django instance_url logic)
-            if current_port:
-                cam = query.filter(Camera.instance_url.like(f"%:{current_port}")).first()
-            
-            if not cam and current_host:
-                cam = query.filter(Camera.instance_url == current_host).first()
-                
-            if not cam:
-                cam = query.first()
 
-        if cam and cam.stream_url:
-            stream_url = cam.stream_url
-            camera_name = cam.asset_no or cam.model_name or "CCTV"
-    finally:
-        db.close()
+class LightweightFaceTracker:
+    """IoU-based tracker matching faces across consecutive frames."""
+    def __init__(self, max_disappeared=5, iou_threshold=0.3):
+        self.next_object_id = 1
+        self.objects = {}         # {track_id: bbox}
+        self.disappeared = {}     # {track_id: frames_missed}
+        self.max_disappeared = max_disappeared
+        self.iou_threshold = iou_threshold
 
-    if not stream_url:
-        print(Fore.RED + f"[STREAM ERROR] No active camera stream found for Tenant '{tenant_id}'")
-        return
+    @staticmethod
+    def _compute_iou(boxA, boxB):
+        xA = max(boxA[0], boxB[0])
+        yA = max(boxA[1], boxB[1])
+        xB = min(boxA[2], boxB[2])
+        yB = min(boxA[3], boxB[3])
 
-    print(Fore.CYAN + f"[STREAM] Tenant '{tenant_id}' -> Connecting to camera: {camera_name} ({stream_url})")
+        interArea = max(0, xB - xA) * max(0, yB - yA)
+        boxAArea = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
+        boxBArea = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
+        return interArea / float(boxAArea + boxBArea - interArea + 1e-6)
 
-    # Source detection (Webcam index 0 or URL/File)
-    source = int(stream_url) if stream_url.isdigit() else stream_url
-    cap = cv2.VideoCapture(source)
+    def update(self, detected_boxes):
+        if len(detected_boxes) == 0:
+            for track_id in list(self.disappeared.keys()):
+                self.disappeared[track_id] += 1
+                if self.disappeared[track_id] > self.max_disappeared:
+                    del self.objects[track_id]
+                    del self.disappeared[track_id]
+            return {}
 
-    cam_id_str = str(cam.id if cam else camera_id or "")
+        if len(self.objects) == 0:
+            result = {}
+            for idx, box in enumerate(detected_boxes):
+                tid = f"ID-{self.next_object_id}"
+                self.objects[tid] = box
+                self.disappeared[tid] = 0
+                result[idx] = tid
+                self.next_object_id += 1
+            return result
 
-    if not cap.isOpened():
-        camera_alert_manager.record_frame_failure(tenant_id, cam_id_str, camera_name, stream_url)
-        print(Fore.RED + f"[STREAM ERROR] Cannot open stream: {stream_url}")
-        return
+        object_ids = list(self.objects.keys())
+        previous_boxes = list(self.objects.values())
 
-    tracker = LightweightFaceTracker(max_disappeared=5, iou_threshold=0.3)
-    recognition_cache = {}
+        iou_matrix = np.zeros((len(previous_boxes), len(detected_boxes)), dtype=np.float32)
+        for i, p_box in enumerate(previous_boxes):
+            for j, d_box in enumerate(detected_boxes):
+                iou_matrix[i, j] = self._compute_iou(p_box, d_box)
 
-    try:
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                camera_alert_manager.record_frame_failure(tenant_id, cam_id_str, camera_name, stream_url)
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                time.sleep(0.033)
-                continue
-
-            camera_alert_manager.record_frame_success(tenant_id, cam_id_str, camera_name, stream_url)
-
-            frame_resized = letterbox_resize(frame, 1280, 960)
-
-            try:
-                faces = face_engine.app.get(frame_resized)
-            except Exception:
-                faces = []
-
-            detected_boxes = []
-            valid_faces = []
-
-            for face in faces:
-                if len(detected_boxes) >= face_engine.MAX_FACES:
+        matched_indices = []
+        if iou_matrix.size > 0:
+            for _ in range(min(len(previous_boxes), len(detected_boxes))):
+                i, j = np.unravel_index(np.argmax(iou_matrix), iou_matrix.shape)
+                if iou_matrix[i, j] < self.iou_threshold:
                     break
-                bbox = face.bbox.astype(int)
-                x1, y1, x2, y2 = bbox[0], bbox[1], bbox[2], bbox[3]
+                matched_indices.append((i, j))
+                iou_matrix[i, :] = -1
+                iou_matrix[:, j] = -1
 
-                if (x2 - x1) < 25 or (y2 - y1) < 25:
-                    continue
+        matched_p = {i for i, _ in matched_indices}
+        matched_d = {j for _, j in matched_indices}
 
-                detected_boxes.append([x1, y1, x2, y2])
-                valid_faces.append(face)
+        result = {}
+        for i, j in matched_indices:
+            tid = object_ids[i]
+            self.objects[tid] = detected_boxes[j]
+            self.disappeared[tid] = 0
+            result[j] = tid
 
-            tracked_results = tracker.update(detected_boxes)
-            frame_matches = []
+        for i, tid in enumerate(object_ids):
+            if i not in matched_p:
+                self.disappeared[tid] += 1
+                if self.disappeared[tid] > self.max_disappeared:
+                    del self.objects[tid]
+                    del self.disappeared[tid]
 
-            for idx, face in enumerate(valid_faces):
-                bbox = face.bbox.astype(int)
-                x1, y1, x2, y2 = bbox[0], bbox[1], bbox[2], bbox[3]
-                track_id = tracked_results.get(idx, "ID-?")
+        for j, box in enumerate(detected_boxes):
+            if j not in matched_d:
+                tid = f"ID-{self.next_object_id}"
+                self.objects[tid] = box
+                self.disappeared[tid] = 0
+                result[j] = tid
+                self.next_object_id += 1
 
-                # Check Cache
-                cached = recognition_cache.get(track_id)
-                if cached and cached[0] is not None:
-                    match, conf, confident, embed_type = cached
-                    emb = face.embedding
-                else:
-                    emb = face.embedding
-                    norm = np.linalg.norm(emb)
-                    if norm <= 0:
-                        continue
-                    emb = emb / norm
-                    # Match against Tenant's embeddings
-                    match, conf, confident, embed_type = face_engine.recognize_face(emb, tenant_id=tenant_id)
-                    if match is not None:
-                        recognition_cache[track_id] = (match, conf, confident, embed_type)
-                    else:
-                        match, conf, confident, embed_type = None, conf, False, None
-
-                # Draw Visuals on Frame
-                if match:
-                    person_pk, person_name = match[0], match[1]
-                    if confident:
-                        color = (0, 180, 0)
-                        label = f"{person_name} {conf * 100:.1f}%"
-                        frame_matches.append((person_pk, person_name, float(conf), emb, embed_type))
-                    else:
-                        color = (0, 165, 255)
-                        label = f"[{track_id}] Low-conf {person_name}"
-
-                    cv2.rectangle(frame_resized, (x1, y1), (x2, y2), color, 2)
-                    cv2.putText(frame_resized, label, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-                else:
-                    # STRANGER WORKFLOW: Frontal check, 1.5s confirmation, and auto-enrollment
-                    status, elapsed = stranger_tracker.process_unknown_face(
-                        face=face,
-                        emb=emb,
-                        track_id=track_id,
-                        tenant_id=tenant_id,
-                        camera_name=camera_name,
-                        face_engine=face_engine
-                    )
-
-                    if status == "VERIFYING":
-                        color = (0, 165, 255)  # Orange = Verifying window (hold for 1.5s)
-                        label = f"[{track_id}] Verifying... ({elapsed:.1f}s)"
-                    elif status == "CONFIRMED":
-                        color = (0, 0, 255)    # Red = Confirmed Stranger (queued/enrolling)
-                        label = f"[{track_id}] Stranger"
-                        recognition_cache[track_id] = ((None, "Stranger"), 1.0, True, "normal")
-                    else:
-                        color = (0, 0, 255)    # Red = Unknown (profile angle or fast movement)
-                        label = f"[{track_id}] Unknown"
-
-                    cv2.rectangle(frame_resized, (x1, y1), (x2, y2), color, 2)
-                    cv2.putText(frame_resized, label, (x1, max(20, y1 - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-
-            # Trigger Attendance for matched faces
-            if frame_matches:
-                ok_crop, crop_buf = cv2.imencode(".jpg", frame_resized)
-                crop_bytes = crop_buf.tobytes() if ok_crop else None
-                for person_pk, person_name, conf_val, emb_vec, etype in frame_matches:
-                    process_attendance_and_learning_async(
-                        person_pk, person_name, "", conf_val, emb_vec, crop_bytes, etype, camera_name, tenant_id=tenant_id
-                    )
-
-            ok, buf = cv2.imencode(".jpg", frame_resized, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            if ok:
-                yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n")
-
-    finally:
-        cap.release()
-        stranger_tracker.clean_camera(tenant_id, camera_name)
-        print(Fore.YELLOW + f"[STREAM] Stopped stream for Tenant: {tenant_id} (Camera: {camera_name})")
+        return result

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vision Analytics — Enterprise Multi-Tenant AI Portal</title>
+    <title>Vision Attend - Multi-Tenant Stream Portal</title>
     <style>
         :root {
             --bg-dark: #0a0e17;
@@ -11,7 +11,6 @@
             --card-border: #1f2937;
             --accent: #00ff88;
             --cyan: #38bdf8;
-            --orange: #f59e0b;
             --text-main: #f9fafb;
             --text-sub: #9ca3af;
             --danger: #ef4444;
@@ -45,31 +44,13 @@
             font-size: 13px;
             margin-top: 6px;
         }
-        .badge-bar {
-            display: flex;
-            gap: 10px;
-            justify-content: center;
-            margin-top: 10px;
-        }
-        .feature-badge {
-            font-size: 11px;
-            padding: 3px 8px;
-            border-radius: 12px;
-            background: #1e293b;
-            color: #94a3b8;
-            border: 1px solid #334155;
-        }
-        .feature-badge.active {
-            color: var(--accent);
-            border-color: var(--accent);
-        }
         .portal-card {
             background: var(--card-bg);
             border: 1px solid var(--card-border);
             border-radius: 12px;
             padding: 24px;
             width: 100%;
-            max-width: 960px;
+            max-width: 900px;
             box-shadow: 0 10px 25px rgba(0,0,0,0.5);
         }
         .form-group {
@@ -127,31 +108,19 @@
             border: 1px solid var(--danger);
             color: var(--danger);
         }
-        .controls-bar {
+        .camera-select-bar {
             display: none;
             margin-bottom: 16px;
             align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 12px;
-            background: #161f30;
-            padding: 10px 14px;
-            border-radius: 8px;
+            gap: 10px;
         }
-        .control-group {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 13px;
-        }
-        .controls-bar select {
-            padding: 6px 12px;
+        .camera-select-bar select {
+            padding: 8px 12px;
             background: #1f2937;
             border: 1px solid #374151;
             border-radius: 6px;
             color: #fff;
             outline: none;
-            font-size: 13px;
         }
         .stream-container {
             display: none;
@@ -162,7 +131,7 @@
             background: #000;
             position: relative;
         }
-        .stream-container img, .stream-container video {
+        .stream-container img {
             width: 100%;
             height: auto;
             display: block;
@@ -183,7 +152,6 @@
             display: flex;
             align-items: center;
             gap: 6px;
-            z-index: 10;
         }
         .live-dot {
             width: 8px;
@@ -202,40 +170,21 @@
 <body>
 
     <div class="header">
-        <h1>⚡ Vision Analytics — Enterprise AI Portal</h1>
-        <p>Real-Time Multi-Tenant Facial Recognition, Stranger Tracking & Camera Health Monitoring</p>
-        <div class="badge-bar">
-            <span class="feature-badge active">⚡ TensorRT FP16</span>
-            <span class="feature-badge active">🚨 Camera Offline Alert</span>
-            <span class="feature-badge active">📡 WebRTC Low-Latency</span>
-            <span class="feature-badge active">👤 Stranger Enrollment</span>
-        </div>
+        <h1>🎥 Vision Attend — Client Stream Portal</h1>
+        <p>Enter your Tenant UUID to connect to your dedicated Database & live AI camera feed</p>
     </div>
 
     <div class="portal-card">
         <div class="form-group">
             <input type="text" id="tenantInput" placeholder="Enter Tenant UUID (e.g. a21921dc-c79c-498d-900a-6f901ff8b7d1)" value="a21921dc-c79c-498d-900a-6f901ff8b7d1" />
-            <select id="serverPort" style="padding: 12px; background: #1f2937; border: 1px solid #374151; border-radius: 8px; color: #fff; font-size: 14px; outline: none;">
-                <option value="8001" selected>Port 8001</option>
-                <option value="8002">Port 8002</option>
-            </select>
             <button class="btn-submit" id="submitBtn" onclick="connectTenant()">Connect & Start Stream</button>
         </div>
 
         <div id="statusBox" class="status-bar"></div>
 
-        <div id="controlsBar" class="controls-bar">
-            <div class="control-group">
-                <label for="camDropdown">Active Camera:</label>
-                <select id="camDropdown" onchange="restartStream()"></select>
-            </div>
-            <div class="control-group">
-                <label for="protocolSelect">Stream Protocol:</label>
-                <select id="protocolSelect" onchange="restartStream()">
-                    <option value="mjpeg">MJPEG Stream (Default)</option>
-                    <option value="webrtc">WebRTC (<200ms Ultra-Low Latency)</option>
-                </select>
-            </div>
+        <div id="camSelectBar" class="camera-select-bar">
+            <label for="camDropdown">Active Camera:</label>
+            <select id="camDropdown" onchange="switchCamera()"></select>
         </div>
 
         <div id="streamBox" class="stream-container">
@@ -244,27 +193,25 @@
                 <span id="tenantBadge">AI ACTIVE</span>
             </div>
             <img id="streamImg" src="" alt="Live Video Feed" />
-            <video id="webrtcVideo" style="display:none;" autoplay playsinline muted></video>
         </div>
     </div>
 
     <script>
-        function getBackendUrl() {
-            const portSelect = document.getElementById("serverPort");
-            const port = portSelect ? portSelect.value : "8001";
-            return `http://127.0.0.1:${port}`;
-        }
-            
+        /*const BACKEND_URL = "http://127.0.0.1:8002";*/
+        
+        const BACKEND_URL = window.location.protocol.startsWith("http")
+            ? window.location.origin
+            : "http://192.168.1.8:8002";
+
         let currentTenantId = "";
-        let peerConnection = null;
 
         async function connectTenant() {
-            const BACKEND_URL = getBackendUrl();
             const tenantId = document.getElementById("tenantInput").value.trim();
             const statusBox = document.getElementById("statusBox");
             const streamBox = document.getElementById("streamBox");
-            const controlsBar = document.getElementById("controlsBar");
+            const camSelectBar = document.getElementById("camSelectBar");
             const camDropdown = document.getElementById("camDropdown");
+            const streamImg = document.getElementById("streamImg");
             const submitBtn = document.getElementById("submitBtn");
 
             if (!tenantId) {
@@ -276,6 +223,7 @@
             submitBtn.disabled = true;
 
             try {
+                // Call backend verification: Common DB -> tenant table lookup
                 const res = await fetch(`${BACKEND_URL}/api/v1/tenant/verify`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -283,21 +231,24 @@
                 });
 
                 const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Tenant verification failed");
+
+                if (!res.ok) {
+                    throw new Error(data.detail || "Tenant verification failed");
+                }
 
                 currentTenantId = tenantId;
 
-                // Status info
+                // Show success status
                 statusBox.className = "status-bar status-success";
                 statusBox.style.display = "flex";
                 statusBox.innerHTML = `
-                    <span>🏢 Database: <strong>${data.database_name}</strong> | Faces: <strong>${data.registered_persons}</strong></span>
+                    <span>🏢 Database: <strong>${data.database_name}</strong> | Registered Faces: <strong>${data.registered_persons}</strong></span>
                     <span>Status: <strong>Connected</strong></span>
                 `;
 
                 document.getElementById("tenantBadge").textContent = `${data.tenant_name} • LIVE`;
 
-                // Cameras
+                // Populate Cameras
                 camDropdown.innerHTML = "";
                 if (data.cameras && data.cameras.length > 0) {
                     data.cameras.forEach((cam) => {
@@ -306,88 +257,32 @@
                         opt.textContent = `${cam.asset_no || 'Camera'} (${cam.type || 'IN'})`;
                         camDropdown.appendChild(opt);
                     });
-                    controlsBar.style.display = "flex";
+                    camSelectBar.style.display = "flex";
                 } else {
-                    controlsBar.style.display = "none";
+                    camSelectBar.style.display = "none";
                 }
 
+                // Start Stream
+                const selectedCamId = camDropdown.value || "";
+                streamImg.src = `${BACKEND_URL}/api/v1/stream/video-feed?tenant_id=${tenantId}&camera_id=${selectedCamId}`;
                 streamBox.style.display = "block";
-                await restartStream();
 
             } catch (err) {
                 statusBox.className = "status-bar status-error";
                 statusBox.style.display = "block";
-                const backendUrl = getBackendUrl();
-                statusBox.innerHTML = `❌ <strong>${err.message}</strong> — Backend server is not reachable on <code>${backendUrl}</code>.<br><small style="color:#fca5a5;">Please make sure you have started the server in PowerShell: <code>uvicorn app.main:app --host 0.0.0.0 --port ${document.getElementById("serverPort").value} --reload</code></small>`;
+                statusBox.textContent = `❌ ${err.message}`;
                 streamBox.style.display = "none";
-                controlsBar.style.display = "none";
+                camSelectBar.style.display = "none";
             } finally {
                 submitBtn.textContent = "Connect & Start Stream";
                 submitBtn.disabled = false;
             }
         }
 
-        async function restartStream() {
-            const BACKEND_URL = getBackendUrl();
-            const protocol = document.getElementById("protocolSelect").value;
-            const selectedCamId = document.getElementById("camDropdown").value || "";
+        function switchCamera() {
+            const camId = document.getElementById("camDropdown").value;
             const streamImg = document.getElementById("streamImg");
-            const webrtcVideo = document.getElementById("webrtcVideo");
-
-            // Stop existing WebRTC if any
-            if (peerConnection) {
-                peerConnection.close();
-                peerConnection = null;
-            }
-
-            if (protocol === "webrtc") {
-                streamImg.style.display = "none";
-                streamImg.src = "";
-                webrtcVideo.style.display = "block";
-                await startWebRTC(selectedCamId);
-            } else {
-                webrtcVideo.style.display = "none";
-                streamImg.style.display = "block";
-                streamImg.src = `${BACKEND_URL}/api/v1/stream/video-feed?tenant_id=${currentTenantId}&camera_id=${selectedCamId}&_t=${Date.now()}`;
-            }
-        }
-
-        async function startWebRTC(cameraId) {
-            const BACKEND_URL = getBackendUrl();
-            const webrtcVideo = document.getElementById("webrtcVideo");
-            try {
-                peerConnection = new RTCPeerConnection({
-                    iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-                });
-
-                peerConnection.ontrack = (event) => {
-                    webrtcVideo.srcObject = event.streams[0];
-                };
-
-                peerConnection.addTransceiver("video", { direction: "recvonly" });
-
-                const offer = await peerConnection.createOffer();
-                await peerConnection.setLocalDescription(offer);
-
-                const res = await fetch(`${BACKEND_URL}/api/v1/stream/webrtc-offer`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        sdp: peerConnection.localDescription.sdp,
-                        type: peerConnection.localDescription.type,
-                        tenant_id: currentTenantId,
-                        camera_id: cameraId
-                    })
-                });
-
-                const answer = await res.json();
-                if (!res.ok) throw new Error(answer.detail || "WebRTC negotiation failed");
-
-                await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
-            } catch (err) {
-                console.error("WebRTC Error:", err);
-                alert("WebRTC streaming initialization error: " + err.message);
-            }
+            streamImg.src = `${BACKEND_URL}/api/v1/stream/video-feed?tenant_id=${currentTenantId}&camera_id=${camId}&_t=${Date.now()}`;
         }
     </script>
 </body>

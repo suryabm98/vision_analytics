@@ -15,6 +15,7 @@ class Tenant(Base):
 
     id = Column(String(36), primary_key=True)
     name = Column(String(255), nullable=False)
+    access_token = Column(String(255), unique=True, nullable=True)
 
 
 # 1. USERS TABLE
@@ -41,6 +42,7 @@ class Person(Base):
     name = Column(String(255), nullable=False, default="")
     register_number = Column(String(255), nullable=True)
     category_id = Column(String(36), nullable=True)
+    person_type_id = Column(String(36), nullable=True)
     face_embedding = Column(LargeBinary, nullable=True)        # Pickled normal 512D embedding
     face_embedding_mask = Column(LargeBinary, nullable=True)   # Pickled mask 512D embedding
     image = Column(Text, nullable=True)
@@ -75,57 +77,7 @@ class VwPersonInfo(Base):
     face_embedding_mask = Column(LargeBinary, nullable=True)
 
 
-# 4. SECTION TABLE
-class Section(Base):
-    __tablename__ = "section"
-
-    unique_id = Column(BigInteger, primary_key=True, autoincrement=True)
-    id = Column(String(36), nullable=False)
-    status = Column(Boolean, default=True)
-    created_by_id = Column(String(36), nullable=False)
-    created_on = Column(DateTime, default=datetime.utcnow)
-    updated_by_id = Column(String(255), nullable=True)
-    updated_on = Column(DateTime, nullable=True)
-    floor_id = Column(String(36), nullable=True)
-    name = Column(String(255), nullable=False)
-    description = Column(String(255), nullable=True)
-    display_order = Column(BigInteger, default=0)
-
-
-# 5. CAMERA TABLE
-class Camera(Base):
-    __tablename__ = "camera"
-
-    unique_id = Column(BigInteger, primary_key=True, autoincrement=True)
-    id = Column(String(36), nullable=False)
-    status = Column(Boolean, default=True)
-    created_by_id = Column(String(36), nullable=False)
-    created_on = Column(DateTime, default=datetime.utcnow)
-    updated_by_id = Column(String(255), nullable=True)
-    updated_on = Column(DateTime, nullable=True)
-    section_id = Column(String(36), nullable=True)
-    nvr_id = Column(String(36), nullable=True)
-    asset_no = Column(String(255), nullable=True)
-    type = Column(String(255), default="IN")                   # "IN" or "OUT"
-    serial_number = Column(String(255), nullable=True)
-    model_name = Column(String(255), nullable=True)
-    ip_address = Column(String(255), nullable=True)
-    port = Column(BigInteger, default=80)
-    manufacturer = Column(String(255), nullable=True)
-    vendor = Column(String(255), nullable=True)
-    install_date = Column(Date, nullable=True)
-    last_working_on = Column(DateTime, nullable=True)
-    is_working = Column(Boolean, default=False)
-    instance_url = Column(String(255), nullable=True)
-    stream_url = Column(String(255), nullable=True)
-    roi_x = Column(BigInteger, nullable=True)
-    roi_y = Column(BigInteger, nullable=True)
-    roi_height = Column(BigInteger, nullable=True)
-    roi_width = Column(BigInteger, nullable=True)
-    display_order = Column(BigInteger, default=0)
-
-
-# 6. PERSON_FACE (Attendance Records Table)
+# 4. PERSON_FACE (Attendance Records Table)
 class PersonFace(Base):
     __tablename__ = "person_face"
 
@@ -143,3 +95,45 @@ class PersonFace(Base):
     image = Column(Text, nullable=True)                        # Base64 Frame with OSD Bar
     date = Column(Date, nullable=True)
     title = Column(String(255), default="IN")                  # "IN" or "OUT"
+
+# 5. PERSON_FACE (Attendance Records Table)
+
+class PersonType(Base):
+    """Person Type table: defines categories/types (e.g. Employee, Visitor, VIP)."""
+    __tablename__ = "person_type"
+    # BaseEntity Fields
+    unique_id = Column(BigInteger, primary_key=True, autoincrement=True, index=True)
+    id = Column(String(36), default=lambda: str(uuid.uuid4()), index=True, nullable=False)
+    status = Column(Boolean, default=True, nullable=False)
+    created_by_id = Column(String(36), default="SYSTEM", nullable=False)
+    created_on = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_by_id = Column(String(255), nullable=True)
+    updated_on = Column(DateTime, nullable=True, onupdate=datetime.utcnow)
+    # Specific Fields
+    name = Column(String(255), nullable=False)
+    rgb_code = Column(String(50), nullable=True)
+    hex_code = Column(String(7), nullable=True)
+    def __repr__(self):
+        return f"<PersonType(name='{self.name}', hex='{self.hex_code}')>"
+
+# 6. PERSON_FACE (Attendance Records Table)
+
+# =========================================================================
+# 8. DEVICE CONNECTED MODEL
+# =========================================================================
+class DeviceConnected(Base):
+    __tablename__ = "device_connected"
+
+    # UUID is 100% unique per row -> Perfect Primary Key for SQLAlchemy
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    unique_id = Column(BigInteger, autoincrement=True, nullable=True)
+    status = Column(Boolean, default=True, nullable=False)
+    created_by_id = Column(String(36), default="SYSTEM", nullable=False)
+    created_on = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_by_id = Column(String(255), nullable=True)
+    updated_on = Column(DateTime, nullable=True, onupdate=datetime.utcnow)
+
+    date = Column(Date, nullable=True)
+    camera_name = Column(String(255), nullable=True)
+    camera_ip = Column(String(255), nullable=True)
+    connecting_status = Column(String(255), nullable=True)
