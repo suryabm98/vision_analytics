@@ -49,16 +49,45 @@ def init_common_db():
         )
         _CommonSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_common_engine)
 
-        # Ensure tenant table exists
+        # Ensure tenant table exists with access_token column
         with _common_engine.connect() as conn:
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS tenant (
                     id VARCHAR(36) PRIMARY KEY,
-                    name VARCHAR(255) NOT NULL
+                    name VARCHAR(255) NOT NULL,
+                    access_token VARCHAR(255) UNIQUE
                 );
             """))
+            try:
+                conn.execute(text("ALTER TABLE tenant ADD COLUMN access_token VARCHAR(255) UNIQUE;"))
+            except Exception:
+                pass
             conn.commit()
         print(Fore.GREEN + Style.BRIGHT + f"[{FILE}] [OK] Common DB and 'tenant' table ready!")
+
+
+def verify_tenant_access_token(tenant_id: str, access_token: str) -> Optional[str]:
+    """
+    Validates tenant_id & access_token against Common DB.
+    Returns database_name if valid, None if invalid.
+    """
+    tenant_id = tenant_id.strip()
+    access_token = access_token.strip()
+
+    db = get_common_db_session()
+    try:
+        tenant = db.query(Tenant).filter(
+            Tenant.id == tenant_id,
+            Tenant.access_token == access_token
+        ).first()
+        if tenant and tenant.name:
+            db_name = tenant.name.strip()
+            with _lock:
+                _tenant_db_names[tenant_id] = db_name
+            return db_name
+        return None
+    finally:
+        db.close()
 
 
 def get_common_db_session() -> Session:
